@@ -1,0 +1,60 @@
+# A merge to main promotes the change: dev, then staging, then production. Each stage applies the
+# pending migrations and runs the same checks; a failure stops the line.
+#
+# Governance: dev uses the seat identity. staging and production use a separate pipeline identity
+# (vars.DATABRICKS_CI_CLIENT_ID) that Databricks only lets in from jobs running in the GitHub
+# "staging" or "production" environment, and those environments only accept the protected main branch.
+# Nobody, including you and Claude, can write staging or production from a laptop.
+# In a real team, add required reviewers to the production environment for a human approval step.
+name: promote
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+env:
+  DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+  DATABRICKS_AUTH_TYPE: github-oidc
+  LAKEBASE_PROJECT: ${{ vars.LAKEBASE_PROJECT }}
+  TELEMETRY_PROJECT: ${{ vars.TELEMETRY_PROJECT }}
+
+jobs:
+  dev:
+    runs-on: ubuntu-latest
+    env:
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_SP_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run tools/lakebase.py ci-promote --branch dev
+
+  staging:
+    needs: dev
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CI_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run tools/lakebase.py ci-promote --branch staging
+
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CI_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run tools/lakebase.py ci-promote --branch production

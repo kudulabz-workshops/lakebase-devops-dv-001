@@ -1,0 +1,52 @@
+# Every pull request gets its own Lakebase branch: a full copy of dev, data included, in seconds.
+# The migration runs there, then the app's queries and the data checks. Production is never touched.
+# "validate" is a required check on main: a red PR cannot merge.
+name: pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  id-token: write        # GitHub OIDC: sign in to Databricks with no stored secret
+  contents: read
+  pull-requests: write   # comment the result on the PR
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+  DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_SP_CLIENT_ID }}   # the seat identity: can write dev and pr-* only
+  DATABRICKS_AUTH_TYPE: github-oidc
+  LAKEBASE_PROJECT: ${{ vars.LAKEBASE_PROJECT }}
+  TELEMETRY_PROJECT: ${{ vars.TELEMETRY_PROJECT }}
+
+jobs:
+  validate:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Branch, migrate, test on Lakebase
+        run: uv run tools/lakebase.py ci-pr --pr ${{ github.event.pull_request.number }} --report report.md
+      - name: Comment the result on the PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          [ -s report.md ] || echo "The pipeline stopped before it could write a report. Open the run log for details." > report.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file report.md --edit-last 2>/dev/null \
+            || gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file report.md
+
+  cleanup:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Delete the PR's Lakebase branch
+        run: uv run tools/lakebase.py ci-close --pr ${{ github.event.pull_request.number }}
